@@ -1,7 +1,7 @@
 import '@rainbow-me/rainbowkit/styles.css';
 import { useState, useEffect, useRef } from 'react';
 import { Switch, Route } from 'wouter';
-import { QueryClientProvider, QueryClient } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { WagmiProvider } from 'wagmi';
 import { RainbowKitProvider, darkTheme, lightTheme } from '@rainbow-me/rainbowkit';
 import { Toaster } from '@/components/ui/toaster';
@@ -11,12 +11,11 @@ import { ThemeToggle } from '@/components/ThemeToggle';
 import { ChainGuard } from '@/components/ChainGuard';
 import { useTheme } from '@/hooks/use-theme';
 import { createWagmiConfig } from '@/lib/wagmiConfig';
+import { queryClient } from '@/lib/queryClient';
 import Home from '@/pages/Home';
 import NotFound from '@/pages/not-found';
 import type { Config } from 'wagmi';
 import { Loader2 } from 'lucide-react';
-
-const wagmiQueryClient = new QueryClient();
 
 let cachedConfig: Config | null = null;
 let configPromise: Promise<Config> | null = null;
@@ -135,7 +134,7 @@ function App() {
 
   return (
     <WagmiProvider config={config}>
-      <QueryClientProvider client={wagmiQueryClient}>
+      <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <AppContent />
         </TooltipProvider>
