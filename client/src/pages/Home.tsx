@@ -1,7 +1,7 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useEffect } from 'react';
 import { useAccount } from 'wagmi';
-import { useQuery } from '@tanstack/react-query';
-import { Search, Loader2, RefreshCw, CheckSquare, Square, Filter } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Search, Loader2, RefreshCw, CheckSquare, Square } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -9,6 +9,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { CollectionGroup } from '@/components/CollectionGroup';
 import { TransferPanel } from '@/components/TransferPanel';
 import { EmptyState } from '@/components/EmptyState';
+import { apiRequest } from '@/lib/queryClient';
 import type { NFTItem, NFTCollection } from '@/types/nft';
 
 function makeKey(contractAddress: string, tokenId: string) {
@@ -19,6 +20,9 @@ export default function Home() {
   const { address, isConnected } = useAccount();
   const [selectedTokens, setSelectedTokens] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
+  const [enrichedNFTs, setEnrichedNFTs] = useState<Map<string, NFTItem>>(new Map());
+  const [isEnriching, setIsEnriching] = useState(false);
+  const qc = useQueryClient();
 
   const {
     data: nfts,
@@ -28,15 +32,57 @@ export default function Home() {
     refetch,
     isFetching,
   } = useQuery<NFTItem[]>({
-    queryKey: ['/api/nfts', address],
+    queryKey: ['/api/nfts-fast', address],
     enabled: isConnected && !!address,
     staleTime: 60000,
   });
 
+  useEffect(() => {
+    if (!nfts || nfts.length === 0) return;
+    setIsEnriching(true);
+
+    const batchSize = 20;
+    let cancelled = false;
+
+    async function enrichBatch(batch: NFTItem[]) {
+      try {
+        const res = await apiRequest('POST', '/api/nfts-metadata', { nfts: batch });
+        const enriched: NFTItem[] = await res.json();
+        if (cancelled) return;
+        setEnrichedNFTs(prev => {
+          const next = new Map(prev);
+          for (const nft of enriched) {
+            next.set(makeKey(nft.contractAddress, nft.tokenId), nft);
+          }
+          return next;
+        });
+      } catch {}
+    }
+
+    async function enrichAll() {
+      for (let i = 0; i < nfts!.length; i += batchSize) {
+        if (cancelled) return;
+        await enrichBatch(nfts!.slice(i, i + batchSize));
+      }
+      if (!cancelled) setIsEnriching(false);
+    }
+
+    enrichAll();
+    return () => { cancelled = true; };
+  }, [nfts]);
+
+  const displayNFTs = useMemo(() => {
+    if (!nfts) return undefined;
+    return nfts.map(nft => {
+      const key = makeKey(nft.contractAddress, nft.tokenId);
+      return enrichedNFTs.get(key) || nft;
+    });
+  }, [nfts, enrichedNFTs]);
+
   const collections = useMemo(() => {
-    if (!nfts) return [];
+    if (!displayNFTs) return [];
     const map = new Map<string, NFTCollection>();
-    for (const nft of nfts) {
+    for (const nft of displayNFTs) {
       const existing = map.get(nft.contractAddress);
       if (existing) {
         existing.items.push(nft);
@@ -50,7 +96,7 @@ export default function Home() {
       }
     }
     return Array.from(map.values()).sort((a, b) => b.items.length - a.items.length);
-  }, [nfts]);
+  }, [displayNFTs]);
 
   const filteredCollections = useMemo(() => {
     if (!searchQuery.trim()) return collections;
@@ -69,13 +115,13 @@ export default function Home() {
       .filter(col => col.items.length > 0);
   }, [collections, searchQuery]);
 
-  const totalNFTs = nfts?.length || 0;
+  const totalNFTs = displayNFTs?.length || 0;
   const selectedCount = selectedTokens.size;
 
   const selectedNFTItems = useMemo(() => {
-    if (!nfts) return [];
-    return nfts.filter(nft => selectedTokens.has(makeKey(nft.contractAddress, nft.tokenId)));
-  }, [nfts, selectedTokens]);
+    if (!displayNFTs) return [];
+    return displayNFTs.filter(nft => selectedTokens.has(makeKey(nft.contractAddress, nft.tokenId)));
+  }, [displayNFTs, selectedTokens]);
 
   const handleToggleToken = useCallback((key: string) => {
     setSelectedTokens(prev => {
@@ -114,16 +160,22 @@ export default function Home() {
   }, [collections]);
 
   const handleSelectAll = useCallback(() => {
-    if (!nfts) return;
-    setSelectedTokens(new Set(nfts.map(nft => makeKey(nft.contractAddress, nft.tokenId))));
-  }, [nfts]);
+    if (!displayNFTs) return;
+    setSelectedTokens(new Set(displayNFTs.map(nft => makeKey(nft.contractAddress, nft.tokenId))));
+  }, [displayNFTs]);
 
   const handleDeselectAll = useCallback(() => {
     setSelectedTokens(new Set());
   }, []);
 
+  const handleRefresh = useCallback(() => {
+    setEnrichedNFTs(new Map());
+    refetch();
+  }, [refetch]);
+
   const handleTransferComplete = useCallback(() => {
     setSelectedTokens(new Set());
+    setEnrichedNFTs(new Map());
     refetch();
   }, [refetch]);
 
@@ -210,7 +262,7 @@ export default function Home() {
               <Button
                 variant="outline"
                 size="icon"
-                onClick={() => refetch()}
+                onClick={handleRefresh}
                 disabled={isFetching}
                 data-testid="button-refresh-nfts"
               >
@@ -242,16 +294,22 @@ export default function Home() {
             <EmptyState
               type="loading-error"
               message={error instanceof Error ? error.message : 'Failed to load NFTs'}
-              onRetry={() => refetch()}
+              onRetry={handleRefresh}
             />
           )}
 
-          {!isLoading && !isError && nfts && nfts.length === 0 && (
+          {!isLoading && !isError && displayNFTs && displayNFTs.length === 0 && (
             <EmptyState type="no-nfts" />
           )}
 
           {!isLoading && !isError && filteredCollections.length > 0 && (
             <div>
+              {isEnriching && (
+                <div className="flex items-center gap-2 mb-3 text-xs text-muted-foreground">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Loading NFT images...
+                </div>
+              )}
               {filteredCollections.map(col => (
                 <CollectionGroup
                   key={col.contractAddress}
@@ -265,7 +323,7 @@ export default function Home() {
             </div>
           )}
 
-          {!isLoading && !isError && nfts && nfts.length > 0 && filteredCollections.length === 0 && searchQuery && (
+          {!isLoading && !isError && displayNFTs && displayNFTs.length > 0 && filteredCollections.length === 0 && searchQuery && (
             <div className="text-center py-12">
               <p className="text-sm text-muted-foreground">
                 No NFTs match "{searchQuery}"
