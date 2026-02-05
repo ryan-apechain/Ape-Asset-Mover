@@ -11,7 +11,7 @@ export const apechain = defineChain({
   },
   rpcUrls: {
     default: {
-      http: ['https://apechain.calderachain.xyz/http'],
+      http: ['https://apechain.gateway.tenderly.co/1FKqyAUjTtVnXYxEerhrfq'],
     },
   },
   blockExplorers: {

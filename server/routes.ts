@@ -2,7 +2,7 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 
 const APESCAN_API_URL = "https://api.apescan.io/api";
-const RPC_URL = "https://apechain.calderachain.xyz/http";
+const RPC_URL = "https://apechain.gateway.tenderly.co/1FKqyAUjTtVnXYxEerhrfq";
 
 interface ApeScanTransfer {
   blockNumber: string;
