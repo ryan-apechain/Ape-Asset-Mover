@@ -15,9 +15,11 @@ export const BATCH_TRANSFER_ABI = [
   },
 ] as const;
 
-const STORAGE_KEY = 'apechain_batch_transfer_contract';
+const APECHAIN_ID = 33139;
+const STORAGE_KEY = `batch_transfer_contract_${APECHAIN_ID}`;
 
-export function getSavedContractAddress(): string | null {
+export function getSavedContractAddress(chainId: number): string | null {
+  if (chainId !== APECHAIN_ID) return null;
   try {
     return localStorage.getItem(STORAGE_KEY);
   } catch {
@@ -25,7 +27,8 @@ export function getSavedContractAddress(): string | null {
   }
 }
 
-export function saveContractAddress(address: string): void {
+export function saveContractAddress(address: string, chainId: number): void {
+  if (chainId !== APECHAIN_ID) return;
   try {
     localStorage.setItem(STORAGE_KEY, address);
   } catch {}

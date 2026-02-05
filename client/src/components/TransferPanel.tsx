@@ -1,12 +1,12 @@
 import { useState, useMemo } from 'react';
-import { Send, Loader2, AlertCircle, CheckCircle2, ArrowRight, Zap, Info } from 'lucide-react';
+import { Loader2, AlertCircle, CheckCircle2, ArrowRight, Zap, ShieldOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { isAddress } from 'viem';
-import { useWriteContract, usePublicClient, useDeployContract, useAccount } from 'wagmi';
+import { useWriteContract, usePublicClient, useDeployContract, useAccount, useChainId } from 'wagmi';
 import { erc721Abi } from '@/lib/erc721Abi';
 import {
   BATCH_TRANSFER_ABI,
@@ -14,7 +14,7 @@ import {
   getSavedContractAddress,
   saveContractAddress,
 } from '@/lib/batchTransferContract';
-import type { NFTItem, TransferStatus } from '@/types/nft';
+import type { NFTItem } from '@/types/nft';
 import { useToast } from '@/hooks/use-toast';
 
 interface TransferPanelProps {
@@ -28,7 +28,8 @@ type TransferStep =
   | { type: 'idle' }
   | { type: 'deploying' }
   | { type: 'approving'; collection: string; current: number; total: number }
-  | { type: 'transferring' }
+  | { type: 'transferring'; label: string; current: number; total: number }
+  | { type: 'revoking'; collection: string; current: number; total: number }
   | { type: 'done'; success: number; failed: number };
 
 export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, onClearSelection }: TransferPanelProps) {
@@ -36,11 +37,15 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
   const [step, setStep] = useState<TransferStep>({ type: 'idle' });
   const [txHashes, setTxHashes] = useState<string[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [approvedCollections, setApprovedCollections] = useState<string[]>([]);
+  const [batchContractUsed, setBatchContractUsed] = useState<string | null>(null);
+  const [showRevokeOption, setShowRevokeOption] = useState(false);
   const { toast } = useToast();
   const { writeContractAsync } = useWriteContract();
   const { deployContractAsync } = useDeployContract();
   const publicClient = usePublicClient();
   const { address } = useAccount();
+  const chainId = useChainId();
 
   const isValidAddress = recipientAddress && isAddress(recipientAddress);
   const isSameAddress = isValidAddress && recipientAddress.toLowerCase() === ownerAddress.toLowerCase();
@@ -57,16 +62,59 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
   }, [selectedNFTs]);
 
   const uniqueCollections = collectionGroups.size;
-  const totalSignatures = uniqueCollections + 2;
+
+  const handleRevokeApprovals = async () => {
+    if (!publicClient || !batchContractUsed || approvedCollections.length === 0) return;
+
+    for (let i = 0; i < approvedCollections.length; i++) {
+      const collectionAddr = approvedCollections[i];
+      const collName = selectedNFTs.find(n => n.contractAddress === collectionAddr)?.collectionName || collectionAddr.slice(0, 10);
+      setStep({
+        type: 'revoking',
+        collection: collName,
+        current: i + 1,
+        total: approvedCollections.length,
+      });
+
+      try {
+        const revokeHash = await writeContractAsync({
+          address: collectionAddr as `0x${string}`,
+          abi: erc721Abi,
+          functionName: 'setApprovalForAll',
+          args: [batchContractUsed as `0x${string}`, false],
+        });
+
+        await publicClient.waitForTransactionReceipt({
+          hash: revokeHash,
+          confirmations: 1,
+          timeout: 60_000,
+        });
+      } catch {
+      }
+    }
+
+    setApprovedCollections([]);
+    setBatchContractUsed(null);
+    setShowRevokeOption(false);
+    setStep({ type: 'idle' });
+    toast({ title: 'Approvals Revoked', description: 'Collection approvals have been removed.' });
+  };
 
   const handleBatchTransfer = async () => {
     if (!isValidAddress || isSameAddress || selectedNFTs.length === 0 || !publicClient || !address) return;
+    if (chainId !== 33139) {
+      setErrorMessage('Please switch to ApeChain network before transferring.');
+      return;
+    }
 
     setErrorMessage(null);
     setTxHashes([]);
+    setApprovedCollections([]);
+    setBatchContractUsed(null);
+    setShowRevokeOption(false);
 
     try {
-      let batchContractAddress = getSavedContractAddress();
+      let batchContractAddress = getSavedContractAddress(chainId);
 
       if (!batchContractAddress) {
         setStep({ type: 'deploying' });
@@ -86,19 +134,22 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
         }
 
         batchContractAddress = receipt.contractAddress;
-        saveContractAddress(batchContractAddress);
+        saveContractAddress(batchContractAddress, chainId);
       }
 
       const contractAddr = batchContractAddress as `0x${string}`;
+      setBatchContractUsed(batchContractAddress);
       const collectionEntries = Array.from(collectionGroups.entries());
-      let approvalIndex = 0;
+      const newlyApproved: string[] = [];
 
-      for (const [collectionAddr] of collectionEntries) {
-        approvalIndex++;
+      for (let i = 0; i < collectionEntries.length; i++) {
+        const [collectionAddr] = collectionEntries[i];
+        const collName = selectedNFTs.find(n => n.contractAddress === collectionAddr)?.collectionName || collectionAddr.slice(0, 10);
+
         setStep({
           type: 'approving',
-          collection: selectedNFTs.find(n => n.contractAddress === collectionAddr)?.collectionName || collectionAddr.slice(0, 10),
-          current: approvalIndex,
+          collection: collName,
+          current: i + 1,
           total: collectionEntries.length,
         });
 
@@ -124,10 +175,18 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
           });
 
           setTxHashes(prev => [...prev, approvalHash]);
+          newlyApproved.push(collectionAddr);
         }
       }
 
-      setStep({ type: 'transferring' });
+      setApprovedCollections(newlyApproved);
+
+      setStep({
+        type: 'transferring',
+        label: `${selectedNFTs.length} NFTs`,
+        current: 1,
+        total: 1,
+      });
 
       const nftContracts = selectedNFTs.map(n => n.contractAddress as `0x${string}`);
       const tokenIds = selectedNFTs.map(n => BigInt(n.tokenId));
@@ -147,6 +206,7 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
 
       setTxHashes(prev => [...prev, transferHash]);
       setStep({ type: 'done', success: selectedNFTs.length, failed: 0 });
+      setShowRevokeOption(newlyApproved.length > 0);
 
       toast({
         title: 'Batch Transfer Complete',
@@ -173,6 +233,10 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
 
   const handleFallbackTransfer = async () => {
     if (!isValidAddress || isSameAddress || selectedNFTs.length === 0 || !publicClient) return;
+    if (chainId !== 33139) {
+      setErrorMessage('Please switch to ApeChain network before transferring.');
+      return;
+    }
 
     setErrorMessage(null);
     setTxHashes([]);
@@ -183,8 +247,8 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
     for (let i = 0; i < selectedNFTs.length; i++) {
       const nft = selectedNFTs[i];
       setStep({
-        type: 'approving',
-        collection: nft.name || `#${nft.tokenId}`,
+        type: 'transferring',
+        label: nft.name || `#${nft.tokenId}`,
         current: i + 1,
         total: selectedNFTs.length,
       });
@@ -213,7 +277,7 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
         const msg = err?.shortMessage || err?.message || '';
         if (msg.includes('User rejected') || msg.includes('user rejected')) {
           setErrorMessage('Transaction rejected by user');
-          setStep({ type: 'idle' });
+          setStep({ type: 'done', success: successCount, failed: failCount });
           return;
         }
         failCount++;
@@ -232,11 +296,13 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
   const stepLabel = (() => {
     switch (step.type) {
       case 'deploying':
-        return 'Deploying batch contract (one-time)...';
+        return 'Deploying batch contract (one-time setup)...';
       case 'approving':
         return `Approving ${step.collection} (${step.current}/${step.total})...`;
       case 'transferring':
-        return `Transferring ${selectedNFTs.length} NFTs...`;
+        return `Transferring ${step.label} (${step.current}/${step.total})...`;
+      case 'revoking':
+        return `Revoking approval for ${step.collection} (${step.current}/${step.total})...`;
       case 'done':
         return `Done: ${step.success} transferred${step.failed > 0 ? `, ${step.failed} failed` : ''}`;
       default:
@@ -245,20 +311,25 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
   })();
 
   const progressPercent = (() => {
-    const totalSteps = uniqueCollections + 2;
+    const approvalSteps = uniqueCollections;
+    const totalSteps = approvalSteps + 2;
     switch (step.type) {
       case 'deploying':
-        return (1 / totalSteps) * 100;
+        return (0.5 / totalSteps) * 100;
       case 'approving':
-        return ((1 + step.current) / totalSteps) * 100;
+        return ((step.current) / totalSteps) * 100;
       case 'transferring':
-        return ((totalSteps - 0.5) / totalSteps) * 100;
+        return ((approvalSteps + step.current) / totalSteps) * 100;
+      case 'revoking':
+        return (step.current / step.total) * 100;
       case 'done':
         return 100;
       default:
         return 0;
     }
   })();
+
+  const estimatedSignatures = uniqueCollections + 1;
 
   return (
     <div className="space-y-4">
@@ -304,7 +375,7 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
                 <div className="text-[11px] text-muted-foreground leading-relaxed">
                   <span className="font-medium text-foreground">Batch mode:</span>{' '}
                   {selectedNFTs.length} NFTs across {uniqueCollections} collection{uniqueCollections !== 1 ? 's' : ''}.
-                  {' '}You'll sign ~{Math.min(totalSignatures, uniqueCollections + 1)} transaction{totalSignatures !== 1 ? 's' : ''} instead of {selectedNFTs.length}.
+                  {' '}~{estimatedSignatures} signature{estimatedSignatures !== 1 ? 's' : ''} instead of {selectedNFTs.length}.
                 </div>
               </div>
             </div>
@@ -327,7 +398,13 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
               {isWorking ? (
                 <>
                   <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                  {step.type === 'deploying' ? 'Deploying...' : step.type === 'approving' ? `Approving ${step.current}/${step.total}` : 'Sending...'}
+                  {step.type === 'deploying'
+                    ? 'Deploying...'
+                    : step.type === 'approving'
+                    ? `Approving ${step.current}/${step.total}`
+                    : step.type === 'revoking'
+                    ? `Revoking ${step.current}/${step.total}`
+                    : 'Sending...'}
                 </>
               ) : (
                 <>
@@ -395,6 +472,27 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
                   </a>
                 </div>
               ))}
+            </div>
+          )}
+
+          {showRevokeOption && step.type === 'done' && (
+            <div className="mt-3 pt-3 border-t">
+              <div className="flex items-start gap-2 mb-2">
+                <ShieldOff className="w-3.5 h-3.5 text-muted-foreground mt-0.5 shrink-0" />
+                <p className="text-[11px] text-muted-foreground leading-relaxed">
+                  For extra safety, you can revoke the batch contract's approval for your collections.
+                  This prevents any future use without re-approving.
+                </p>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleRevokeApprovals}
+                data-testid="button-revoke-approvals"
+              >
+                <ShieldOff className="w-3.5 h-3.5 mr-1.5" />
+                Revoke Approvals ({approvedCollections.length})
+              </Button>
             </div>
           )}
         </Card>
