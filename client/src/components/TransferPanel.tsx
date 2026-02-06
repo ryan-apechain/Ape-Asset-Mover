@@ -6,7 +6,7 @@ import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { isAddress } from 'viem';
-import { useWriteContract, usePublicClient, useDeployContract, useAccount, useChainId } from 'wagmi';
+import { usePublicClient, useAccount, useChainId, useWalletClient } from 'wagmi';
 import { erc721Abi } from '@/lib/erc721Abi';
 import {
   BATCH_TRANSFER_ABI,
@@ -32,6 +32,8 @@ type TransferStep =
   | { type: 'revoking'; collection: string; current: number; total: number }
   | { type: 'done'; success: number; failed: number };
 
+const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
 export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, onClearSelection }: TransferPanelProps) {
   const [recipientAddress, setRecipientAddress] = useState('');
   const [step, setStep] = useState<TransferStep>({ type: 'idle' });
@@ -41,9 +43,8 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
   const [batchContractUsed, setBatchContractUsed] = useState<string | null>(null);
   const [showRevokeOption, setShowRevokeOption] = useState(false);
   const { toast } = useToast();
-  const { writeContractAsync } = useWriteContract();
-  const { deployContractAsync } = useDeployContract();
   const publicClient = usePublicClient();
+  const { data: walletClient } = useWalletClient();
   const { address } = useAccount();
   const chainId = useChainId();
 
@@ -64,7 +65,7 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
   const uniqueCollections = collectionGroups.size;
 
   const handleRevokeApprovals = async () => {
-    if (!publicClient || !batchContractUsed || approvedCollections.length === 0) return;
+    if (!publicClient || !walletClient || !batchContractUsed || approvedCollections.length === 0) return;
 
     for (let i = 0; i < approvedCollections.length; i++) {
       const collectionAddr = approvedCollections[i];
@@ -77,11 +78,13 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
       });
 
       try {
-        const revokeHash = await writeContractAsync({
+        const revokeHash = await walletClient.writeContract({
           address: collectionAddr as `0x${string}`,
           abi: erc721Abi,
           functionName: 'setApprovalForAll',
           args: [batchContractUsed as `0x${string}`, false],
+          chain: walletClient.chain,
+          account: walletClient.account,
         });
 
         await publicClient.waitForTransactionReceipt({
@@ -89,6 +92,8 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
           confirmations: 1,
           timeout: 60_000,
         });
+
+        await delay(500);
       } catch {
       }
     }
@@ -101,7 +106,7 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
   };
 
   const handleBatchTransfer = async () => {
-    if (!isValidAddress || isSameAddress || selectedNFTs.length === 0 || !publicClient || !address) return;
+    if (!isValidAddress || isSameAddress || selectedNFTs.length === 0 || !publicClient || !walletClient || !address) return;
     if (chainId !== 33139) {
       setErrorMessage('Please switch to ApeChain network before transferring.');
       return;
@@ -118,9 +123,12 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
 
       if (!batchContractAddress) {
         setStep({ type: 'deploying' });
-        const deployHash = await deployContractAsync({
+
+        const deployHash = await walletClient.deployContract({
           abi: BATCH_TRANSFER_ABI,
           bytecode: BATCH_TRANSFER_BYTECODE,
+          chain: walletClient.chain,
+          account: walletClient.account,
         });
 
         const receipt = await publicClient.waitForTransactionReceipt({
@@ -135,6 +143,8 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
 
         batchContractAddress = receipt.contractAddress;
         saveContractAddress(batchContractAddress, chainId);
+
+        await delay(1500);
       }
 
       const contractAddr = batchContractAddress as `0x${string}`;
@@ -161,11 +171,13 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
         });
 
         if (!isApproved) {
-          const approvalHash = await writeContractAsync({
+          const approvalHash = await walletClient.writeContract({
             address: collectionAddr as `0x${string}`,
             abi: erc721Abi,
             functionName: 'setApprovalForAll',
             args: [contractAddr, true],
+            chain: walletClient.chain,
+            account: walletClient.account,
           });
 
           await publicClient.waitForTransactionReceipt({
@@ -176,6 +188,8 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
 
           setTxHashes(prev => [...prev, approvalHash]);
           newlyApproved.push(collectionAddr);
+
+          await delay(1000);
         }
       }
 
@@ -191,11 +205,13 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
       const nftContracts = selectedNFTs.map(n => n.contractAddress as `0x${string}`);
       const tokenIds = selectedNFTs.map(n => BigInt(n.tokenId));
 
-      const transferHash = await writeContractAsync({
+      const transferHash = await walletClient.writeContract({
         address: contractAddr,
         abi: BATCH_TRANSFER_ABI,
         functionName: 'batchTransfer',
         args: [nftContracts, tokenIds, recipientAddress as `0x${string}`],
+        chain: walletClient.chain,
+        account: walletClient.account,
       });
 
       await publicClient.waitForTransactionReceipt({
@@ -216,7 +232,7 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
       onTransferComplete();
     } catch (err: any) {
       const msg = err?.shortMessage || err?.message || 'Transfer failed';
-      const isRejected = msg.includes('User rejected') || msg.includes('user rejected');
+      const isRejected = msg.includes('User rejected') || msg.includes('user rejected') || msg.includes('denied');
 
       setErrorMessage(isRejected ? 'Transaction rejected by user' : msg);
       setStep({ type: 'idle' });
@@ -232,7 +248,7 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
   };
 
   const handleFallbackTransfer = async () => {
-    if (!isValidAddress || isSameAddress || selectedNFTs.length === 0 || !publicClient) return;
+    if (!isValidAddress || isSameAddress || selectedNFTs.length === 0 || !publicClient || !walletClient) return;
     if (chainId !== 33139) {
       setErrorMessage('Please switch to ApeChain network before transferring.');
       return;
@@ -254,7 +270,7 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
       });
 
       try {
-        const hash = await writeContractAsync({
+        const hash = await walletClient.writeContract({
           address: nft.contractAddress as `0x${string}`,
           abi: erc721Abi,
           functionName: 'safeTransferFrom',
@@ -263,19 +279,21 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
             recipientAddress as `0x${string}`,
             BigInt(nft.tokenId),
           ],
+          chain: walletClient.chain,
+          account: walletClient.account,
         });
 
-        if (publicClient) {
-          try {
-            await publicClient.waitForTransactionReceipt({ hash, confirmations: 1, timeout: 60_000 });
-          } catch {}
-        }
+        try {
+          await publicClient.waitForTransactionReceipt({ hash, confirmations: 1, timeout: 60_000 });
+        } catch {}
 
         setTxHashes(prev => [...prev, hash]);
         successCount++;
+
+        await delay(500);
       } catch (err: any) {
         const msg = err?.shortMessage || err?.message || '';
-        if (msg.includes('User rejected') || msg.includes('user rejected')) {
+        if (msg.includes('User rejected') || msg.includes('user rejected') || msg.includes('denied')) {
           setErrorMessage('Transaction rejected by user');
           setStep({ type: 'done', success: successCount, failed: failCount });
           return;
@@ -391,7 +409,7 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
           <div className="flex items-center gap-2 flex-wrap">
             <Button
               onClick={handleBatchTransfer}
-              disabled={!isValidAddress || isSameAddress || selectedNFTs.length === 0 || isWorking}
+              disabled={!isValidAddress || isSameAddress || selectedNFTs.length === 0 || isWorking || !walletClient}
               className="flex-1 min-w-[140px]"
               data-testid="button-send-nfts"
             >
@@ -426,7 +444,7 @@ export function TransferPanel({ selectedNFTs, ownerAddress, onTransferComplete, 
           {step.type === 'idle' && selectedNFTs.length >= 1 && (
             <button
               onClick={handleFallbackTransfer}
-              disabled={!isValidAddress || isSameAddress || selectedNFTs.length === 0}
+              disabled={!isValidAddress || isSameAddress || selectedNFTs.length === 0 || !walletClient}
               className="text-[11px] text-muted-foreground underline-offset-2 underline opacity-70 disabled:opacity-30 disabled:cursor-not-allowed"
               data-testid="button-individual-transfer"
             >
