@@ -1,5 +1,5 @@
-import { useState, useMemo, useCallback } from 'react';
-import { Loader2, AlertCircle, CheckCircle2, ArrowRight, Zap, ShieldOff, Plus, Trash2, Coins, Image } from 'lucide-react';
+import { useState, useMemo, useCallback, useEffect } from 'react';
+import { Loader2, AlertCircle, CheckCircle2, ArrowRight, Zap, ShieldOff, Plus, Trash2, Coins, Image, ChevronDown, ChevronUp, Shuffle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card } from '@/components/ui/card';
@@ -42,6 +42,10 @@ type TransferStep =
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+function makeKey(contractAddress: string, tokenId: string) {
+  return `${contractAddress}:${tokenId}`;
+}
+
 let nextId = 1;
 function genId() {
   return `r-${nextId++}`;
@@ -49,6 +53,8 @@ function genId() {
 
 export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTransferComplete, onClearSelection }: TransferPanelProps) {
   const [recipients, setRecipients] = useState<RecipientRow[]>([{ id: genId(), address: '', tokenAmounts: {} }]);
+  const [nftAssignments, setNftAssignments] = useState<Record<string, string>>({});
+  const [expandedRecipient, setExpandedRecipient] = useState<string | null>(null);
   const [step, setStep] = useState<TransferStep>({ type: 'idle' });
   const [txHashes, setTxHashes] = useState<string[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -71,6 +77,73 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
   }, [recipients, ownerAddress]);
 
   const hasValidRecipient = validRecipients.length > 0;
+
+  const splitNFTsEvenly = useCallback(() => {
+    if (validRecipients.length === 0 || selectedNFTs.length === 0) return;
+    const newAssignments: Record<string, string> = {};
+    selectedNFTs.forEach((nft, idx) => {
+      const recipientIdx = idx % validRecipients.length;
+      newAssignments[makeKey(nft.contractAddress, nft.tokenId)] = validRecipients[recipientIdx].id;
+    });
+    setNftAssignments(newAssignments);
+  }, [validRecipients, selectedNFTs]);
+
+  useEffect(() => {
+    if (validRecipients.length > 0 && hasNFTs) {
+      setNftAssignments(prev => {
+        const validIds = new Set(validRecipients.map(r => r.id));
+        const nftKeys = new Set(selectedNFTs.map(n => makeKey(n.contractAddress, n.tokenId)));
+        const cleaned: Record<string, string> = {};
+        let needsReassign = false;
+
+        for (const [key, recipientId] of Object.entries(prev)) {
+          if (nftKeys.has(key) && validIds.has(recipientId)) {
+            cleaned[key] = recipientId;
+          }
+        }
+
+        for (const nft of selectedNFTs) {
+          const key = makeKey(nft.contractAddress, nft.tokenId);
+          if (!cleaned[key]) {
+            needsReassign = true;
+            break;
+          }
+        }
+
+        if (needsReassign) {
+          const unassigned = selectedNFTs.filter(n => !cleaned[makeKey(n.contractAddress, n.tokenId)]);
+          let assignIdx = 0;
+          for (const nft of unassigned) {
+            cleaned[makeKey(nft.contractAddress, nft.tokenId)] = validRecipients[assignIdx % validRecipients.length].id;
+            assignIdx++;
+          }
+        }
+
+        return cleaned;
+      });
+    }
+  }, [validRecipients, selectedNFTs, hasNFTs]);
+
+  const nftsPerRecipient = useMemo(() => {
+    const map: Record<string, NFTItem[]> = {};
+    for (const r of recipients) {
+      map[r.id] = [];
+    }
+    for (const nft of selectedNFTs) {
+      const key = makeKey(nft.contractAddress, nft.tokenId);
+      const recipientId = nftAssignments[key];
+      if (recipientId && map[recipientId]) {
+        map[recipientId].push(nft);
+      }
+    }
+    return map;
+  }, [nftAssignments, selectedNFTs, recipients]);
+
+  const reassignNFT = useCallback((nftKey: string, toRecipientId: string) => {
+    setNftAssignments(prev => ({ ...prev, [nftKey]: toRecipientId }));
+  }, []);
+
+  const hasValidRecipientCount = validRecipients.length;
 
   const addRecipient = useCallback(() => {
     setRecipients(prev => [...prev, { id: genId(), address: '', tokenAmounts: {} }]);
@@ -124,7 +197,10 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
 
   const hasTokenAmountErrors = Object.keys(tokenAmountErrors).length > 0;
 
-  const canSend = hasValidRecipient && (hasNFTs || hasTokens) && !isWorking && !hasTokenAmountErrors && !!walletClient;
+  const hasUnassignedNFTs = hasNFTs && isMultiRecipient && hasValidRecipient &&
+    selectedNFTs.some(nft => !nftAssignments[makeKey(nft.contractAddress, nft.tokenId)]);
+
+  const canSend = hasValidRecipient && (hasNFTs || hasTokens) && !isWorking && !hasTokenAmountErrors && !hasUnassignedNFTs && !!walletClient;
 
   const handleRevokeApprovals = async () => {
     if (!publicClient || !walletClient || !batchContractUsed || approvedCollections.length === 0) return;
@@ -201,9 +277,9 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
 
     if (hasNFTs) {
       const singleRecipient = validRecipients.length === 1;
-      const recipientAddr = validRecipients[0].address as `0x${string}`;
 
       if (singleRecipient && selectedNFTs.length > 1) {
+        const recipientAddr = validRecipients[0].address as `0x${string}`;
         try {
           let batchContractAddress = getSavedContractAddress(chainId);
 
@@ -289,7 +365,11 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
         }
       } else {
         for (const recipient of validRecipients) {
-          for (const nft of selectedNFTs) {
+          const recipientNFTs = isMultiRecipient
+            ? (nftsPerRecipient[recipient.id] || [])
+            : selectedNFTs;
+
+          for (const nft of recipientNFTs) {
             transferOps.push({
               label: `${nft.name || '#' + nft.tokenId} to ${recipient.address.slice(0, 6)}...`,
               execute: async () => {
@@ -308,10 +388,11 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
       }
     }
 
+    const batchOffset = hasNFTs && validRecipients.length === 1 && selectedNFTs.length > 1 ? 1 : 0;
     const totalOps = transferOps.length;
     for (let i = 0; i < totalOps; i++) {
       const op = transferOps[i];
-      setStep({ type: 'transferring', label: op.label, current: i + 1 + (hasNFTs && validRecipients.length === 1 && selectedNFTs.length > 1 ? 1 : 0), total: totalOps + (hasNFTs && validRecipients.length === 1 && selectedNFTs.length > 1 ? 1 : 0) });
+      setStep({ type: 'transferring', label: op.label, current: i + 1 + batchOffset, total: totalOps + batchOffset });
 
       try {
         const hash = await op.execute();
@@ -407,8 +488,11 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
               {recipients.map((r, idx) => {
                 const valid = r.address && isAddress(r.address);
                 const isSelf = valid && r.address.toLowerCase() === ownerAddress.toLowerCase();
+                const isValidRecipient = valid && !isSelf;
+                const assignedCount = hasNFTs && isMultiRecipient ? (nftsPerRecipient[r.id]?.length || 0) : 0;
+                const isExpanded = expandedRecipient === r.id;
                 return (
-                  <div key={r.id}>
+                  <div key={r.id} className="space-y-1">
                     <div className="flex items-center gap-1.5">
                       <Input
                         placeholder="0x..."
@@ -431,22 +515,100 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
                       )}
                     </div>
                     {r.address && !valid && (
-                      <p className="text-[11px] text-destructive mt-1 flex items-center gap-1">
+                      <p className="text-[11px] text-destructive flex items-center gap-1">
                         <AlertCircle className="w-3 h-3" />
                         Invalid address
                       </p>
                     )}
                     {isSelf && (
-                      <p className="text-[11px] text-destructive mt-1 flex items-center gap-1">
+                      <p className="text-[11px] text-destructive flex items-center gap-1">
                         <AlertCircle className="w-3 h-3" />
                         Cannot send to yourself
                       </p>
+                    )}
+
+                    {isValidRecipient && hasNFTs && isMultiRecipient && (
+                      <div className="ml-1">
+                        <button
+                          type="button"
+                          className="flex items-center gap-1 text-[11px] text-muted-foreground py-0.5"
+                          onClick={() => setExpandedRecipient(isExpanded ? null : r.id)}
+                          data-testid={`button-expand-nfts-${idx}`}
+                        >
+                          {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                          <span className="font-medium">{assignedCount} NFT{assignedCount !== 1 ? 's' : ''}</span>
+                          <span>assigned</span>
+                        </button>
+
+                        {isExpanded && (
+                          <div className="mt-1 bg-muted/40 rounded-md p-2 space-y-1 max-h-40 overflow-y-auto">
+                            {(nftsPerRecipient[r.id] || []).length === 0 && (
+                              <p className="text-[10px] text-muted-foreground italic py-1">No NFTs assigned</p>
+                            )}
+                            {(nftsPerRecipient[r.id] || []).map(nft => {
+                              const nftKey = makeKey(nft.contractAddress, nft.tokenId);
+                              const otherRecipients = validRecipients.filter(vr => vr.id !== r.id);
+                              return (
+                                <div
+                                  key={nftKey}
+                                  className="flex items-center justify-between gap-2 py-0.5"
+                                >
+                                  <span className="text-[11px] truncate min-w-0">
+                                    {nft.name || `#${nft.tokenId}`}
+                                    <span className="text-muted-foreground ml-1">
+                                      ({nft.collectionName || nft.contractAddress.slice(0, 8)})
+                                    </span>
+                                  </span>
+                                  {otherRecipients.length > 0 && (
+                                    <select
+                                      className="text-[10px] bg-transparent border border-border rounded px-1 py-0.5 text-muted-foreground cursor-pointer shrink-0"
+                                      value=""
+                                      onChange={e => {
+                                        if (e.target.value) reassignNFT(nftKey, e.target.value);
+                                      }}
+                                      data-testid={`select-reassign-${nft.tokenId}`}
+                                    >
+                                      <option value="">Move to...</option>
+                                      {otherRecipients.map((or, orIdx) => (
+                                        <option key={or.id} value={or.id}>
+                                          {or.address.slice(0, 6)}...{or.address.slice(-4)}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
                 );
               })}
             </div>
           </div>
+
+          {hasNFTs && isMultiRecipient && hasValidRecipient && (
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={splitNFTsEvenly}
+                disabled={isWorking}
+                data-testid="button-split-evenly"
+              >
+                <Shuffle className="w-3.5 h-3.5 mr-1.5" />
+                Split NFTs Evenly
+              </Button>
+              <span className="text-[11px] text-muted-foreground">
+                {validRecipients.map((r, i) => {
+                  const count = nftsPerRecipient[r.id]?.length || 0;
+                  return `${r.address.slice(0, 6)}: ${count}`;
+                }).join(' / ')}
+              </span>
+            </div>
+          )}
 
           {hasTokens && hasValidRecipient && (
             <div>
@@ -524,6 +686,12 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
                     <span>
                       <span className="font-medium text-foreground">Batch NFT mode:</span>{' '}
                       {selectedNFTs.length} NFTs across {uniqueCollections} collection{uniqueCollections !== 1 ? 's' : ''}.{' '}
+                    </span>
+                  )}
+                  {hasNFTs && isMultiRecipient && (
+                    <span>
+                      <span className="font-medium text-foreground">Multi-recipient:</span>{' '}
+                      NFTs distributed across {validRecipients.length} wallets.{' '}
                     </span>
                   )}
                   Sending to {validRecipients.length} recipient{validRecipients.length !== 1 ? 's' : ''}.
