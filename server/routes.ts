@@ -2,6 +2,7 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 
 const ALCHEMY_BASE = "https://apechain-mainnet.g.alchemy.com/nft/v3";
+const ALCHEMY_RPC = "https://apechain-mainnet.g.alchemy.com/v2";
 
 interface NFTResult {
   contractAddress: string;
@@ -10,6 +11,16 @@ interface NFTResult {
   collectionName: string;
   imageUrl: string;
   tokenType: string;
+}
+
+interface TokenResult {
+  contractAddress: string;
+  name: string;
+  symbol: string;
+  decimals: number;
+  balance: string;
+  formattedBalance: string;
+  logoUrl: string;
 }
 
 export async function registerRoutes(
@@ -89,6 +100,114 @@ export async function registerRoutes(
     } catch (error: any) {
       console.error("Error fetching NFTs:", error.message);
       res.status(500).json({ error: "Failed to fetch NFTs" });
+    }
+  });
+
+  app.get("/api/tokens/:address", async (req, res) => {
+    const { address } = req.params;
+
+    if (!address || !/^0x[a-fA-F0-9]{40}$/.test(address)) {
+      return res.status(400).json({ error: "Invalid address format" });
+    }
+
+    const apiKey = process.env.ALCHEMY_API_KEY;
+    if (!apiKey) {
+      return res.status(500).json({ error: "Alchemy API key not configured" });
+    }
+
+    try {
+      const balancesResponse = await fetch(`${ALCHEMY_RPC}/${apiKey}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          method: "alchemy_getTokenBalances",
+          params: [address, "erc20"],
+          id: 1,
+        }),
+      });
+
+      if (!balancesResponse.ok) {
+        const text = await balancesResponse.text();
+        console.error("Alchemy token balances error:", balancesResponse.status, text);
+        return res.status(502).json({ error: "Failed to fetch token balances" });
+      }
+
+      const balancesData = await balancesResponse.json();
+      const tokenBalances = balancesData.result?.tokenBalances || [];
+
+      const ZERO_BALANCE = "0x0000000000000000000000000000000000000000000000000000000000000000";
+      const nonZero = tokenBalances.filter(
+        (t: any) => t.tokenBalance && t.tokenBalance !== "0x0" && t.tokenBalance !== ZERO_BALANCE && t.tokenBalance !== "0x"
+      );
+
+      const tokens: TokenResult[] = [];
+
+      const batchSize = 10;
+      for (let i = 0; i < nonZero.length; i += batchSize) {
+        const batch = nonZero.slice(i, i + batchSize);
+
+        const metadataPromises = batch.map(async (token: any) => {
+          try {
+            const metaResponse = await fetch(`${ALCHEMY_RPC}/${apiKey}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                method: "alchemy_getTokenMetadata",
+                params: [token.contractAddress],
+                id: 1,
+              }),
+            });
+
+            if (!metaResponse.ok) return null;
+
+            const metaData = await metaResponse.json();
+            const meta = metaData.result;
+            if (!meta) return null;
+
+            const decimals = meta.decimals || 18;
+            const rawBalance = BigInt(token.tokenBalance);
+            const divisor = BigInt(10 ** decimals);
+            const whole = rawBalance / divisor;
+            const remainder = rawBalance % divisor;
+            const remainderStr = remainder.toString().padStart(decimals, "0").slice(0, 6).replace(/0+$/, "");
+            const formatted = remainderStr ? `${whole}.${remainderStr}` : whole.toString();
+
+            if (rawBalance === BigInt(0)) return null;
+
+            return {
+              contractAddress: token.contractAddress,
+              name: meta.name || "Unknown Token",
+              symbol: meta.symbol || "???",
+              decimals,
+              balance: rawBalance.toString(),
+              formattedBalance: formatted,
+              logoUrl: meta.logo || "",
+            };
+          } catch {
+            return null;
+          }
+        });
+
+        const results = await Promise.all(metadataPromises);
+        for (const r of results) {
+          if (r) tokens.push(r);
+        }
+      }
+
+      tokens.sort((a, b) => {
+        const aVal = BigInt(a.balance);
+        const bVal = BigInt(b.balance);
+        if (bVal > aVal) return 1;
+        if (bVal < aVal) return -1;
+        return 0;
+      });
+
+      res.json(tokens);
+    } catch (error: any) {
+      console.error("Error fetching tokens:", error.message);
+      res.status(500).json({ error: "Failed to fetch tokens" });
     }
   });
 

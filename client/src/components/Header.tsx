@@ -14,7 +14,7 @@ export function Header() {
               APECHAIN
             </span>
             <span className="text-[11px] font-medium text-muted-foreground leading-tight tracking-wide uppercase">
-              NFT Transfer
+              Asset Transfer
             </span>
           </div>
         </div>

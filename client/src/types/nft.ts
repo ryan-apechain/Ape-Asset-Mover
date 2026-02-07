@@ -21,3 +21,28 @@ export interface TransferStatus {
   txHash?: string;
   error?: string;
 }
+
+export interface TokenItem {
+  contractAddress: string;
+  name: string;
+  symbol: string;
+  decimals: number;
+  balance: string;
+  formattedBalance: string;
+  logoUrl: string;
+}
+
+export interface Recipient {
+  id: string;
+  address: string;
+}
+
+export interface TokenAllocation {
+  tokenAddress: string;
+  amount: string;
+}
+
+export interface NFTAllocation {
+  nftKey: string;
+  recipientId: string;
+}
