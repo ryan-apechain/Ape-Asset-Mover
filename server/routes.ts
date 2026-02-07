@@ -21,6 +21,7 @@ interface TokenResult {
   balance: string;
   formattedBalance: string;
   logoUrl: string;
+  isNative?: boolean;
 }
 
 export async function registerRoutes(
@@ -116,16 +117,28 @@ export async function registerRoutes(
     }
 
     try {
-      const balancesResponse = await fetch(`${ALCHEMY_RPC}/${apiKey}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          method: "alchemy_getTokenBalances",
-          params: [address, "erc20"],
-          id: 1,
+      const [balancesResponse, nativeBalanceResponse] = await Promise.all([
+        fetch(`${ALCHEMY_RPC}/${apiKey}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            method: "alchemy_getTokenBalances",
+            params: [address, "erc20"],
+            id: 1,
+          }),
         }),
-      });
+        fetch(`${ALCHEMY_RPC}/${apiKey}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            method: "eth_getBalance",
+            params: [address, "latest"],
+            id: 2,
+          }),
+        }),
+      ]);
 
       if (!balancesResponse.ok) {
         const text = await balancesResponse.text();
@@ -135,6 +148,39 @@ export async function registerRoutes(
 
       const balancesData = await balancesResponse.json();
       const tokenBalances = balancesData.result?.tokenBalances || [];
+
+      let nativeToken: TokenResult | null = null;
+      try {
+        if (!nativeBalanceResponse.ok) {
+          console.error("Native balance fetch failed:", nativeBalanceResponse.status);
+        }
+        const nativeData = await nativeBalanceResponse.json();
+        const nativeHex = nativeData.result;
+        if (nativeHex) {
+          const rawBalance = BigInt(nativeHex);
+          if (rawBalance > BigInt(0)) {
+            const decimals = 18;
+            const divisor = BigInt("1" + "0".repeat(decimals));
+            const whole = rawBalance / divisor;
+            const remainder = rawBalance % divisor;
+            const remainderStr = remainder.toString().padStart(decimals, "0").slice(0, 6).replace(/0+$/, "");
+            const formatted = remainderStr ? `${whole}.${remainderStr}` : whole.toString();
+
+            nativeToken = {
+              contractAddress: "0x0000000000000000000000000000000000000000",
+              name: "ApeCoin",
+              symbol: "APE",
+              decimals: 18,
+              balance: rawBalance.toString(),
+              formattedBalance: formatted,
+              logoUrl: "",
+              isNative: true,
+            };
+          }
+        }
+      } catch (e) {
+        console.error("Error fetching native balance:", e);
+      }
 
       const ZERO_BALANCE = "0x0000000000000000000000000000000000000000000000000000000000000000";
       const nonZero = tokenBalances.filter(
@@ -168,7 +214,7 @@ export async function registerRoutes(
 
             const decimals = meta.decimals || 18;
             const rawBalance = BigInt(token.tokenBalance);
-            const divisor = BigInt(10 ** decimals);
+            const divisor = BigInt("1" + "0".repeat(decimals));
             const whole = rawBalance / divisor;
             const remainder = rawBalance % divisor;
             const remainderStr = remainder.toString().padStart(decimals, "0").slice(0, 6).replace(/0+$/, "");
@@ -204,7 +250,8 @@ export async function registerRoutes(
         return 0;
       });
 
-      res.json(tokens);
+      const allTokens = nativeToken ? [nativeToken, ...tokens] : tokens;
+      res.json(allTokens);
     } catch (error: any) {
       console.error("Error fetching tokens:", error.message);
       res.status(500).json({ error: "Failed to fetch tokens" });

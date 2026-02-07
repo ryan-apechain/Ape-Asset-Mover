@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
-import { isAddress, parseUnits } from 'viem';
+import { isAddress, parseUnits, parseEther } from 'viem';
 import { usePublicClient, useAccount, useChainId, useWalletClient } from 'wagmi';
 import { erc721Abi } from '@/lib/erc721Abi';
 import { erc20Abi } from '@/lib/erc20Abi';
@@ -256,20 +256,35 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
           if (!amountStr || parseFloat(amountStr) <= 0) continue;
 
           try {
-            const amount = parseUnits(amountStr, token.decimals);
-            transferOps.push({
-              label: `${amountStr} ${token.symbol} to ${recipient.address.slice(0, 6)}...`,
-              execute: async () => {
-                return await walletClient.writeContract({
-                  address: token.contractAddress as `0x${string}`,
-                  abi: erc20Abi,
-                  functionName: 'transfer',
-                  args: [recipient.address as `0x${string}`, amount],
-                  chain: walletClient.chain,
-                  account: walletClient.account,
-                });
-              },
-            });
+            if (token.isNative) {
+              const amount = parseEther(amountStr);
+              transferOps.push({
+                label: `${amountStr} ${token.symbol} to ${recipient.address.slice(0, 6)}...`,
+                execute: async () => {
+                  return await walletClient.sendTransaction({
+                    to: recipient.address as `0x${string}`,
+                    value: amount,
+                    chain: walletClient.chain,
+                    account: walletClient.account,
+                  });
+                },
+              });
+            } else {
+              const amount = parseUnits(amountStr, token.decimals);
+              transferOps.push({
+                label: `${amountStr} ${token.symbol} to ${recipient.address.slice(0, 6)}...`,
+                execute: async () => {
+                  return await walletClient.writeContract({
+                    address: token.contractAddress as `0x${string}`,
+                    abi: erc20Abi,
+                    functionName: 'transfer',
+                    args: [recipient.address as `0x${string}`, amount],
+                    chain: walletClient.chain,
+                    account: walletClient.account,
+                  });
+                },
+              });
+            }
           } catch {}
         }
       }
@@ -610,28 +625,75 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
             </div>
           )}
 
-          {hasTokens && hasValidRecipient && (
+          {hasTokens && hasValidRecipient && !isMultiRecipient && (
             <div>
               <label className="text-xs font-medium text-muted-foreground mb-1.5 block">
-                Token Amounts {isMultiRecipient ? '(per recipient)' : ''}
+                Token Amounts
               </label>
               <div className="space-y-2">
                 {selectedTokens.map(token => (
                   <div key={token.contractAddress} className="bg-muted/50 rounded-md p-2.5">
                     <div className="flex items-center gap-2 mb-2">
                       <span className="text-xs font-semibold">{token.symbol}</span>
+                      {token.isNative && <Badge variant="secondary" className="text-[9px] py-0 px-1">Native</Badge>}
                       <span className="text-[11px] text-muted-foreground">
                         Balance: {token.formattedBalance}
                       </span>
                     </div>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        type="number"
+                        placeholder="0.0"
+                        value={validRecipients[0]?.tokenAmounts[token.contractAddress] || ''}
+                        onChange={e => updateTokenAmount(validRecipients[0].id, token.contractAddress, e.target.value)}
+                        disabled={isWorking}
+                        className="text-sm h-8 flex-1"
+                        step="any"
+                        min="0"
+                        data-testid={`input-amount-${token.symbol}-0`}
+                      />
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-8 text-[11px] px-2 shrink-0"
+                        onClick={() => updateTokenAmount(validRecipients[0].id, token.contractAddress, token.formattedBalance)}
+                        disabled={isWorking}
+                        data-testid={`button-max-${token.symbol}`}
+                      >
+                        MAX
+                      </Button>
+                    </div>
+                    {tokenAmountErrors[token.contractAddress] && (
+                      <p className="text-[11px] text-destructive mt-1 flex items-center gap-1">
+                        <AlertCircle className="w-3 h-3" />
+                        {tokenAmountErrors[token.contractAddress]}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {hasTokens && hasValidRecipient && isMultiRecipient && (
+            <div>
+              <label className="text-xs font-medium text-muted-foreground mb-1.5 block">
+                Token Amounts per Recipient
+              </label>
+              <div className="space-y-2">
+                {validRecipients.map((r, rIdx) => (
+                  <div key={r.id} className="bg-muted/50 rounded-md p-2.5">
+                    <div className="flex items-center gap-1.5 mb-2">
+                      <span className="text-[11px] font-mono font-medium text-foreground">
+                        {r.address.slice(0, 6)}...{r.address.slice(-4)}
+                      </span>
+                    </div>
                     <div className="space-y-1.5">
-                      {validRecipients.map((r, idx) => (
-                        <div key={r.id} className="flex items-center gap-1.5">
-                          {isMultiRecipient && (
-                            <span className="text-[10px] text-muted-foreground shrink-0 w-16 truncate font-mono">
-                              {r.address.slice(0, 6)}...
-                            </span>
-                          )}
+                      {selectedTokens.map(token => (
+                        <div key={token.contractAddress} className="flex items-center gap-1.5">
+                          <span className="text-[11px] font-semibold shrink-0 w-14 truncate">
+                            {token.symbol}
+                          </span>
                           <Input
                             type="number"
                             placeholder="0.0"
@@ -641,30 +703,20 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
                             className="text-sm h-8 flex-1"
                             step="any"
                             min="0"
-                            data-testid={`input-amount-${token.symbol}-${idx}`}
+                            data-testid={`input-amount-${token.symbol}-${rIdx}`}
                           />
-                          {!isMultiRecipient && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-8 text-[11px] px-2 shrink-0"
-                              onClick={() => updateTokenAmount(r.id, token.contractAddress, token.formattedBalance)}
-                              disabled={isWorking}
-                              data-testid={`button-max-${token.symbol}`}
-                            >
-                              MAX
-                            </Button>
-                          )}
                         </div>
                       ))}
                     </div>
-                    {tokenAmountErrors[token.contractAddress] && (
-                      <p className="text-[11px] text-destructive mt-1 flex items-center gap-1">
-                        <AlertCircle className="w-3 h-3" />
-                        {tokenAmountErrors[token.contractAddress]}
-                      </p>
-                    )}
                   </div>
+                ))}
+                {selectedTokens.map(token => (
+                  tokenAmountErrors[token.contractAddress] ? (
+                    <p key={token.contractAddress} className="text-[11px] text-destructive flex items-center gap-1">
+                      <AlertCircle className="w-3 h-3" />
+                      {tokenAmountErrors[token.contractAddress]}
+                    </p>
+                  ) : null
                 ))}
               </div>
             </div>

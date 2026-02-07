@@ -1,5 +1,6 @@
 import { Check, Coins } from 'lucide-react';
 import { useState } from 'react';
+import { Badge } from '@/components/ui/badge';
 import type { TokenItem } from '@/types/nft';
 
 interface TokenCardProps {
@@ -39,9 +40,14 @@ export function TokenCard({ token, isSelected, onToggle, disabled }: TokenCardPr
         </div>
 
         <div className="flex-1 min-w-0">
-          <p className="text-sm font-semibold truncate" data-testid={`text-token-symbol-${token.contractAddress}`}>
-            {token.symbol}
-          </p>
+          <div className="flex items-center gap-1.5">
+            <p className="text-sm font-semibold truncate" data-testid={`text-token-symbol-${token.contractAddress}`}>
+              {token.symbol}
+            </p>
+            {token.isNative && (
+              <Badge variant="secondary" className="text-[9px] py-0 px-1">Native</Badge>
+            )}
+          </div>
           <p className="text-xs text-muted-foreground truncate">
             {token.name}
           </p>

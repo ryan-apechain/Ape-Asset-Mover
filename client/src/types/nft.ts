@@ -30,6 +30,7 @@ export interface TokenItem {
   balance: string;
   formattedBalance: string;
   logoUrl: string;
+  isNative?: boolean;
 }
 
 export interface Recipient {
