@@ -1,5 +1,5 @@
 import { useState, useMemo, useCallback, useEffect } from 'react';
-import { Loader2, AlertCircle, CheckCircle2, ArrowRight, Zap, ShieldOff, Plus, Trash2, Coins, Image, ChevronDown, ChevronUp, Shuffle } from 'lucide-react';
+import { Loader2, AlertCircle, CheckCircle2, ArrowRight, Zap, ShieldOff, Plus, Trash2, Coins, Image, ChevronDown, ChevronUp, Shuffle, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card } from '@/components/ui/card';
@@ -148,6 +148,41 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
   const addRecipient = useCallback(() => {
     setRecipients(prev => [...prev, { id: genId(), address: '', tokenAmounts: {} }]);
   }, []);
+
+  const handleCSVImport = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const text = event.target?.result as string;
+      if (!text) return;
+      const addresses = text
+        .split(/[\r\n,]+/)
+        .map(s => s.trim())
+        .filter(s => s.length > 0 && isAddress(s));
+
+      if (addresses.length === 0) {
+        toast({ title: 'No valid addresses found', description: 'CSV should contain wallet addresses (0x...), one per line or comma-separated.', variant: 'destructive' });
+        return;
+      }
+
+      const unique = [...new Set(addresses.map(a => a.toLowerCase()))];
+      const newRecipients: RecipientRow[] = unique.map(addr => ({
+        id: genId(),
+        address: addr,
+        tokenAmounts: {},
+      }));
+
+      setRecipients(prev => {
+        const hasEmpty = prev.length === 1 && !prev[0].address;
+        return hasEmpty ? newRecipients : [...prev, ...newRecipients];
+      });
+
+      toast({ title: `${unique.length} address${unique.length !== 1 ? 'es' : ''} imported`, description: 'Recipients added from CSV file.' });
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  }, [toast]);
 
   const removeRecipient = useCallback((id: string) => {
     setRecipients(prev => prev.length > 1 ? prev.filter(r => r.id !== id) : prev);
@@ -499,17 +534,31 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
               <label className="text-xs font-medium text-muted-foreground">
                 Recipient{recipients.length > 1 ? 's' : ''}
               </label>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={addRecipient}
-                disabled={isWorking}
-                className="h-6 text-[11px] px-2"
-                data-testid="button-add-recipient"
-              >
-                <Plus className="w-3 h-3 mr-1" />
-                Add
-              </Button>
+              <div className="flex items-center gap-1">
+                <label className={`inline-flex items-center h-6 text-[11px] px-2 rounded-md cursor-pointer hover:bg-accent hover:text-accent-foreground transition-colors ${isWorking ? 'pointer-events-none opacity-50' : ''}`}>
+                  <Upload className="w-3 h-3 mr-1" />
+                  CSV
+                  <input
+                    type="file"
+                    accept=".csv,.txt"
+                    onChange={handleCSVImport}
+                    disabled={isWorking}
+                    className="hidden"
+                    data-testid="input-csv-import"
+                  />
+                </label>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={addRecipient}
+                  disabled={isWorking}
+                  className="h-6 text-[11px] px-2"
+                  data-testid="button-add-recipient"
+                >
+                  <Plus className="w-3 h-3 mr-1" />
+                  Add
+                </Button>
+              </div>
             </div>
 
             <div className="space-y-2">
