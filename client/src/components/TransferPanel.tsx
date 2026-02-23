@@ -291,10 +291,20 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
     }
 
     if (hasNFTs) {
-      const singleRecipient = validRecipients.length === 1;
+      const recipientNFTGroups: { recipientAddr: string; nfts: NFTItem[] }[] = [];
+      for (const recipient of validRecipients) {
+        const recipientNFTs = isMultiRecipient
+          ? (nftsPerRecipient[recipient.id] || [])
+          : selectedNFTs;
+        if (recipientNFTs.length > 0) {
+          recipientNFTGroups.push({ recipientAddr: recipient.address, nfts: recipientNFTs });
+        }
+      }
 
-      if (singleRecipient && selectedNFTs.length > 1) {
-        const recipientAddr = validRecipients[0].address as `0x${string}`;
+      const totalNFTs = recipientNFTGroups.reduce((sum, g) => sum + g.nfts.length, 0);
+      const canBatch = totalNFTs > 1;
+
+      if (canBatch) {
         try {
           let batchContractAddress = getSavedContractAddress(chainId);
 
@@ -349,25 +359,35 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
 
           setApprovedCollections(newlyApproved);
 
-          setStep({ type: 'transferring', label: `${selectedNFTs.length} NFTs`, current: 1, total: 1 + transferOps.length });
+          const totalBatchTxs = recipientNFTGroups.length;
+          for (let g = 0; g < recipientNFTGroups.length; g++) {
+            const group = recipientNFTGroups[g];
+            const recipientAddr = group.recipientAddr as `0x${string}`;
+            const nftContracts = group.nfts.map(n => n.contractAddress as `0x${string}`);
+            const tokenIds = group.nfts.map(n => BigInt(n.tokenId));
 
-          const nftContracts = selectedNFTs.map(n => n.contractAddress as `0x${string}`);
-          const tokenIds = selectedNFTs.map(n => BigInt(n.tokenId));
+            setStep({
+              type: 'transferring',
+              label: `${group.nfts.length} NFTs to ${recipientAddr.slice(0, 6)}...`,
+              current: g + 1,
+              total: totalBatchTxs + transferOps.length,
+            });
 
-          const transferHash = await walletClient.writeContract({
-            address: contractAddr,
-            abi: BATCH_TRANSFER_ABI,
-            functionName: 'batchTransfer',
-            args: [nftContracts, tokenIds, recipientAddr],
-            chain: walletClient.chain,
-            account: walletClient.account,
-          });
-          await publicClient.waitForTransactionReceipt({ hash: transferHash, confirmations: 1, timeout: 120_000 });
-          setTxHashes(prev => [...prev, transferHash]);
-          successCount += selectedNFTs.length;
+            const transferHash = await walletClient.writeContract({
+              address: contractAddr,
+              abi: BATCH_TRANSFER_ABI,
+              functionName: 'batchTransfer',
+              args: [nftContracts, tokenIds, recipientAddr],
+              chain: walletClient.chain,
+              account: walletClient.account,
+            });
+            await publicClient.waitForTransactionReceipt({ hash: transferHash, confirmations: 1, timeout: 120_000 });
+            setTxHashes(prev => [...prev, transferHash]);
+            successCount += group.nfts.length;
+            await delay(500);
+          }
+
           setShowRevokeOption(newlyApproved.length > 0);
-
-          await delay(500);
         } catch (err: any) {
           const msg = err?.shortMessage || err?.message || 'NFT batch transfer failed';
           if (msg.includes('User rejected') || msg.includes('user rejected') || msg.includes('denied')) {
@@ -375,39 +395,32 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
             setStep({ type: 'idle' });
             return;
           }
-          failCount += selectedNFTs.length;
+          failCount += selectedNFTs.length - successCount;
           setErrorMessage(msg);
         }
-      } else {
-        for (const recipient of validRecipients) {
-          const recipientNFTs = isMultiRecipient
-            ? (nftsPerRecipient[recipient.id] || [])
-            : selectedNFTs;
-
-          for (const nft of recipientNFTs) {
-            transferOps.push({
-              label: `${nft.name || '#' + nft.tokenId} to ${recipient.address.slice(0, 6)}...`,
-              execute: async () => {
-                return await walletClient.writeContract({
-                  address: nft.contractAddress as `0x${string}`,
-                  abi: erc721Abi,
-                  functionName: 'safeTransferFrom',
-                  args: [ownerAddress as `0x${string}`, recipient.address as `0x${string}`, BigInt(nft.tokenId)],
-                  chain: walletClient.chain,
-                  account: walletClient.account,
-                });
-              },
+      } else if (totalNFTs === 1) {
+        const group = recipientNFTGroups[0];
+        const nft = group.nfts[0];
+        transferOps.push({
+          label: `${nft.name || '#' + nft.tokenId} to ${group.recipientAddr.slice(0, 6)}...`,
+          execute: async () => {
+            return await walletClient.writeContract({
+              address: nft.contractAddress as `0x${string}`,
+              abi: erc721Abi,
+              functionName: 'safeTransferFrom',
+              args: [ownerAddress as `0x${string}`, group.recipientAddr as `0x${string}`, BigInt(nft.tokenId)],
+              chain: walletClient.chain,
+              account: walletClient.account,
             });
-          }
-        }
+          },
+        });
       }
     }
 
-    const batchOffset = hasNFTs && validRecipients.length === 1 && selectedNFTs.length > 1 ? 1 : 0;
     const totalOps = transferOps.length;
     for (let i = 0; i < totalOps; i++) {
       const op = transferOps[i];
-      setStep({ type: 'transferring', label: op.label, current: i + 1 + batchOffset, total: totalOps + batchOffset });
+      setStep({ type: 'transferring', label: op.label, current: i + 1, total: totalOps });
 
       try {
         const hash = await op.execute();
