@@ -399,33 +399,38 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
 
           setApprovedCollections(newlyApproved);
 
-          const totalBatchTxs = recipientNFTGroups.length;
-          for (let g = 0; g < recipientNFTGroups.length; g++) {
-            const group = recipientNFTGroups[g];
-            const recipientAddr = group.recipientAddr as `0x${string}`;
-            const nftContracts = group.nfts.map(n => n.contractAddress as `0x${string}`);
-            const tokenIds = group.nfts.map(n => BigInt(n.tokenId));
+          const allNftContracts: `0x${string}`[] = [];
+          const allTokenIds: bigint[] = [];
+          const allRecipientAddrs: `0x${string}`[] = [];
 
-            setStep({
-              type: 'transferring',
-              label: `${group.nfts.length} NFTs to ${recipientAddr.slice(0, 6)}...`,
-              current: g + 1,
-              total: totalBatchTxs + transferOps.length,
-            });
-
-            const transferHash = await walletClient.writeContract({
-              address: contractAddr,
-              abi: BATCH_TRANSFER_ABI,
-              functionName: 'batchTransfer',
-              args: [nftContracts, tokenIds, recipientAddr],
-              chain: walletClient.chain,
-              account: walletClient.account,
-            });
-            await publicClient.waitForTransactionReceipt({ hash: transferHash, confirmations: 1, timeout: 120_000 });
-            setTxHashes(prev => [...prev, transferHash]);
-            successCount += group.nfts.length;
-            await delay(500);
+          for (const group of recipientNFTGroups) {
+            for (const nft of group.nfts) {
+              allNftContracts.push(nft.contractAddress as `0x${string}`);
+              allTokenIds.push(BigInt(nft.tokenId));
+              allRecipientAddrs.push(group.recipientAddr as `0x${string}`);
+            }
           }
+
+          const recipientCount = recipientNFTGroups.length;
+          const nftCount = allNftContracts.length;
+          setStep({
+            type: 'transferring',
+            label: `${nftCount} NFT${nftCount !== 1 ? 's' : ''} to ${recipientCount} wallet${recipientCount !== 1 ? 's' : ''}`,
+            current: 1,
+            total: 1 + transferOps.length,
+          });
+
+          const transferHash = await walletClient.writeContract({
+            address: contractAddr,
+            abi: BATCH_TRANSFER_ABI,
+            functionName: 'batchTransferMulti',
+            args: [allNftContracts, allTokenIds, allRecipientAddrs],
+            chain: walletClient.chain,
+            account: walletClient.account,
+          });
+          await publicClient.waitForTransactionReceipt({ hash: transferHash, confirmations: 1, timeout: 120_000 });
+          setTxHashes(prev => [...prev, transferHash]);
+          successCount += nftCount;
 
           setShowRevokeOption(newlyApproved.length > 0);
         } catch (err: any) {
