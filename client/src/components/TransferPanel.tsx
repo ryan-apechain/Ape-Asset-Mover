@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
-import { isAddress, parseUnits, parseEther } from 'viem';
+import { isAddress, getAddress, parseUnits, parseEther } from 'viem';
 import { usePublicClient, useAccount, useChainId, useWalletClient } from 'wagmi';
 import { erc721Abi } from '@/lib/erc721Abi';
 import { erc20Abi } from '@/lib/erc20Abi';
@@ -166,7 +166,12 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
         return;
       }
 
-      const unique = [...new Set(addresses.map(a => a.toLowerCase()))];
+      const seenLower = new Map<string, string>();
+      for (const addr of addresses) {
+        const lower = addr.toLowerCase();
+        if (!seenLower.has(lower)) seenLower.set(lower, getAddress(addr));
+      }
+      const unique = [...seenLower.values()];
       const newRecipients: RecipientRow[] = unique.map(addr => ({
         id: genId(),
         address: addr,
