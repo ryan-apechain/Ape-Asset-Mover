@@ -278,6 +278,8 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
       return;
     }
 
+    const senderAddress = address;
+
     setErrorMessage(null);
     setTxHashes([]);
     setApprovedCollections([]);
@@ -333,9 +335,10 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
     if (hasNFTs) {
       const recipientNFTGroups: { recipientAddr: string; nfts: NFTItem[] }[] = [];
       for (const recipient of validRecipients) {
-        const recipientNFTs = isMultiRecipient
+        const rawNFTs = isMultiRecipient
           ? (nftsPerRecipient[recipient.id] || [])
           : selectedNFTs;
+        const recipientNFTs = rawNFTs.filter(nft => nft.contractAddress && isAddress(nft.contractAddress));
         if (recipientNFTs.length > 0) {
           recipientNFTGroups.push({ recipientAddr: recipient.address, nfts: recipientNFTs });
         }
@@ -378,7 +381,7 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
               address: collectionAddr as `0x${string}`,
               abi: erc721Abi,
               functionName: 'isApprovedForAll',
-              args: [address, contractAddr],
+              args: [senderAddress, contractAddr],
             });
 
             if (!isApproved) {
@@ -440,6 +443,11 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
             setStep({ type: 'idle' });
             return;
           }
+          if (msg.includes('Proposal expired') || msg.includes('proposal expired') || msg.includes('session expired') || msg.includes('Session expired')) {
+            setErrorMessage('Wallet signing request expired. Please try again.');
+            setStep({ type: 'idle' });
+            return;
+          }
           failCount += selectedNFTs.length - successCount;
           setErrorMessage(msg);
         }
@@ -479,6 +487,11 @@ export function TransferPanel({ selectedNFTs, selectedTokens, ownerAddress, onTr
         const msg = err?.shortMessage || err?.message || '';
         if (msg.includes('User rejected') || msg.includes('user rejected') || msg.includes('denied')) {
           setErrorMessage('Transaction rejected by user');
+          setStep({ type: 'done', success: successCount, failed: failCount });
+          return;
+        }
+        if (msg.includes('Proposal expired') || msg.includes('proposal expired') || msg.includes('session expired') || msg.includes('Session expired')) {
+          setErrorMessage('Wallet signing request expired. Please try again.');
           setStep({ type: 'done', success: successCount, failed: failCount });
           return;
         }
